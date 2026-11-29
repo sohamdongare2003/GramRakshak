@@ -1,0 +1,414 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userPath(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+
+    function villagePath(villageId) {
+      return /databases/$(database)/documents/villages/$(villageId);
+    }
+
+    function reportPath(reportId) {
+      return /databases/$(database)/documents/reports/$(reportId);
+    }
+
+    function profileExists(uid) {
+      return isSignedIn() && exists(userPath(uid));
+    }
+
+    function profile(uid) {
+      return get(userPath(uid)).data;
+    }
+
+    function isActiveUser() {
+      return profileExists(request.auth.uid) && profile(request.auth.uid).isBlocked == false;
+    }
+
+    function currentVillageId() {
+      return isActiveUser() ? profile(request.auth.uid).villageId : null;
+    }
+
+    function isStaffFor(villageId) {
+      return isActiveUser()
+        && currentVillageId() == villageId
+        && profile(request.auth.uid).role in ['OFFICIAL', 'ADMIN'];
+    }
+
+    function isAdminFor(villageId) {
+      return isStaffFor(villageId) && profile(request.auth.uid).role == 'ADMIN';
+    }
+
+    function isGlobalAdmin() {
+      return isActiveUser() && profile(request.auth.uid).role == 'ADMIN';
+    }
+
+    function isVerifiedEnrollmentProvider() {
+      return isSignedIn() && (
+        request.auth.token.firebase.sign_in_provider == 'phone'
+        || (
+          request.auth.token.firebase.sign_in_provider == 'google.com'
+          && request.auth.token.email_verified == true
+        )
+      );
+    }
+
+    function isCitizenProfileFor(uid, villageId) {
+      return existsAfter(userPath(uid))
+        && getAfter(userPath(uid)).data.role == 'CITIZEN'
+        && getAfter(userPath(uid)).data.villageId == villageId
+        && getAfter(userPath(uid)).data.isBlocked == false;
+    }
+
+    function villageExistsAfter(villageId) {
+      return existsAfter(villagePath(villageId))
+        && getAfter(villagePath(villageId)).data.villageId == villageId
+        && getAfter(villagePath(villageId)).data.isActive == true;
+    }
+
+    function isReportReadable(report) {
+      return report.createdBy == request.auth.uid
+        || report.assignedTo == request.auth.uid
+        || isGlobalAdmin()
+        || isStaffFor(report.villageId);
+    }
+
+    function isValidStatusTransition(fromStatus, toStatus) {
+      return (fromStatus == 'SUBMITTED' && toStatus in ['ACKNOWLEDGED', 'REJECTED'])
+        || (fromStatus == 'ACKNOWLEDGED' && toStatus in ['IN_PROGRESS', 'REJECTED'])
+        || (fromStatus == 'IN_PROGRESS' && toStatus in ['RESOLVED', 'REJECTED']);
+    }
+
+    match /users/{uid} {
+      allow read: if isSignedIn()
+        && (request.auth.uid == uid || isStaffFor(resource.data.villageId));
+
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && isVerifiedEnrollmentProvider()
+        && request.resource.data.keys().hasOnly([
+          'name', 'phone', 'email', 'role', 'villageId', 'wardId',
+          'isBlocked', 'fakeAlertCount', 'language', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 100
+        && request.resource.data.role == 'CITIZEN'
+        && request.resource.data.villageId is string
+        && request.resource.data.villageId.size() <= 128
+        && request.resource.data.isBlocked == false
+        && request.resource.data.fakeAlertCount == 0
+        && request.resource.data.language == 'en'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && villageExistsAfter(request.resource.data.villageId)
+        && (
+          (
+            request.auth.token.firebase.sign_in_provider == 'phone'
+            && request.resource.data.phone == request.auth.token.phone_number
+          )
+          || (
+            request.auth.token.firebase.sign_in_provider == 'google.com'
+            && request.auth.token.email_verified == true
+            && request.resource.data.email == request.auth.token.email
+          )
+        );
+
+      allow update: if isSignedIn()
+        && (
+          (
+            request.auth.uid == uid
+            && isActiveUser()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'wardId', 'language'])
+            && request.resource.data.role == resource.data.role
+            && request.resource.data.villageId == resource.data.villageId
+            && request.resource.data.isBlocked == resource.data.isBlocked
+            && request.resource.data.fakeAlertCount == resource.data.fakeAlertCount
+            && request.resource.data.name is string
+            && request.resource.data.name.size() > 0
+            && request.resource.data.name.size() <= 100
+            && (request.resource.data.wardId is string || request.resource.data.wardId == null)
+            && request.resource.data.language is string
+          )
+          || (
+            isAdminFor(resource.data.villageId)
+            && request.resource.data.villageId == resource.data.villageId
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'name', 'role', 'wardId', 'language', 'isBlocked', 'updatedAt'
+            ])
+            && request.resource.data.role in ['CITIZEN', 'OFFICIAL']
+            && request.resource.data.name is string
+            && request.resource.data.name.size() > 0
+            && request.resource.data.name.size() <= 100
+            && request.resource.data.updatedAt == request.time
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /villages/{villageId} {
+      allow read: if isSignedIn();
+      allow create: if isVerifiedEnrollmentProvider()
+        && villageId.matches('^v-[0-9a-f]{64}$')
+        && request.resource.data.keys().hasOnly([
+          'villageId', 'name', 'normalizedName', 'isActive',
+          'escalationMinutes', 'createdBy', 'createdAt'
+        ])
+        && request.resource.data.villageId == villageId
+        && request.resource.data.normalizedName is string
+        && request.resource.data.normalizedName.size() >= 2
+        && request.resource.data.normalizedName.size() <= 120
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 2
+        && request.resource.data.name.size() <= 120
+        && request.resource.data.isActive == true
+        && request.resource.data.escalationMinutes == 5
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && isCitizenProfileFor(request.auth.uid, villageId);
+      allow update: if isStaffFor(villageId)
+        && request.resource.data.villageId == resource.data.villageId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'taluka', 'district', 'state', 'location', 'escalationMinutes', 'isActive'
+        ]);
+      allow delete: if false;
+    }
+
+    match /villages/{villageId}/wards/{wardId} {
+      allow read: if isSignedIn() && currentVillageId() == villageId;
+      allow write: if isStaffFor(villageId)
+        && request.resource.data.villageId == villageId;
+    }
+
+    match /reports/{reportId} {
+      allow create: if isActiveUser()
+        && profile(request.auth.uid).role == 'CITIZEN'
+        && request.resource.data.villageId == currentVillageId()
+        && request.resource.data.status == 'SUBMITTED'
+        && request.resource.data.type in ['EMERGENCY', 'COMPLAINT']
+        && request.resource.data.category is string
+        && request.resource.data.description is string
+        && request.resource.data.description.size() >= 10
+        && request.resource.data.description.size() <= 1000
+        && request.resource.data.location is map
+        && request.resource.data.addressText is string
+        && request.resource.data.addressText.size() >= 3
+        && request.resource.data.addressText.size() <= 200
+        && request.resource.data.priority in ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']
+        && request.resource.data.assignedTo == null
+        && request.resource.data.isFlagged == false
+        && request.resource.data.flagReason == null
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.isAnonymous is bool;
+
+      allow read: if isSignedIn() && isReportReadable(resource.data);
+      allow update: if (
+          isGlobalAdmin()
+          || isStaffFor(resource.data.villageId)
+          || (
+            isActiveUser()
+            && profile(request.auth.uid).role == 'CITIZEN'
+            && resource.data.createdBy == request.auth.uid
+          )
+        )
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'updatedAt', 'updatedBy', 'resolvedAt',
+          'assignedTo', 'assignedBy', 'assignedAt', 'mediaUrls'
+        ])
+        && request.resource.data.villageId == resource.data.villageId
+        && (
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'updatedBy', 'resolvedAt'])
+            && isValidStatusTransition(resource.data.status, request.resource.data.status)
+            && request.resource.data.updatedBy == request.auth.uid
+            && request.resource.data.updatedAt == request.time
+            && (
+              request.resource.data.status == 'RESOLVED'
+              ? request.resource.data.resolvedAt == request.time
+              : !request.resource.data.keys().hasAny(['resolvedAt'])
+                || request.resource.data.resolvedAt == resource.data.get('resolvedAt', null)
+            )
+          )
+          || (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['assignedTo', 'assignedBy', 'assignedAt', 'updatedAt'])
+            && request.resource.data.assignedTo == request.auth.uid
+            && request.resource.data.assignedBy == request.auth.uid
+            && request.resource.data.assignedAt == request.time
+            && request.resource.data.updatedAt == request.time
+            && resource.data.assignedTo != request.auth.uid
+          )
+          || (
+            isActiveUser()
+            && profile(request.auth.uid).role == 'CITIZEN'
+            && resource.data.createdBy == request.auth.uid
+            && request.resource.data.createdBy == request.auth.uid
+            && resource.data.mediaUrls is list
+            && resource.data.mediaUrls.size() == 0
+            && request.resource.data.mediaUrls is list
+            && request.resource.data.mediaUrls.size() == 1
+            && request.resource.data.mediaUrls[0] is string
+            && request.resource.data.mediaUrls[0].size() <= 2048
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mediaUrls'])
+          )
+        );
+      allow delete: if false;
+
+      match /private/{doc=**} {
+        allow read: if isSignedIn() && (
+          request.auth.uid == resource.data.uid
+          || isGlobalAdmin()
+          || isStaffFor(get(/databases/$(database)/documents/reports/$(reportId)).data.villageId)
+        );
+        allow write: if false;
+      }
+
+      match /comments/{commentId} {
+        allow create: if isActiveUser()
+          && request.resource.data.userId == request.auth.uid
+          && request.resource.data.body is string
+          && request.resource.data.createdAt == request.time;
+
+        allow read: if isSignedIn() && (
+          resource.data.userId == request.auth.uid
+          || get(/databases/$(database)/documents/reports/$(reportId)).data.createdBy == request.auth.uid
+          || get(/databases/$(database)/documents/reports/$(reportId)).data.assignedTo == request.auth.uid
+          || isGlobalAdmin()
+          || isStaffFor(get(/databases/$(database)/documents/reports/$(reportId)).data.villageId)
+        );
+
+        allow update, delete: if false;
+      }
+
+      match /history/{eventId} {
+        allow read: if isSignedIn() && isReportReadable(get(/databases/$(database)/documents/reports/$(reportId)).data);
+        allow create: if isActiveUser()
+          && (
+            isGlobalAdmin()
+            || isStaffFor(getAfter(/databases/$(database)/documents/reports/$(reportId)).data.villageId)
+          )
+          && request.resource.data.actorId == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && (
+            (
+              request.resource.data.action == 'STATUS_CHANGED'
+              && get(/databases/$(database)/documents/reports/$(reportId)).data.status == request.resource.data.fromStatus
+              && getAfter(/databases/$(database)/documents/reports/$(reportId)).data.status == request.resource.data.toStatus
+              && getAfter(/databases/$(database)/documents/reports/$(reportId)).data.updatedBy == request.auth.uid
+            )
+            || (
+              request.resource.data.action == 'ASSIGNED'
+              && get(/databases/$(database)/documents/reports/$(reportId)).data.assignedTo == request.resource.data.fromAssignee
+              && getAfter(/databases/$(database)/documents/reports/$(reportId)).data.assignedTo == request.resource.data.toAssignee
+              && getAfter(/databases/$(database)/documents/reports/$(reportId)).data.assignedBy == request.auth.uid
+            )
+          );
+        allow update, delete: if false;
+      }
+    }
+
+    match /emergencyAlerts/{reportId} {
+      allow read: if true;
+      allow create: if isActiveUser()
+        && profile(request.auth.uid).role == 'CITIZEN'
+        && request.resource.data.keys().hasOnly(['reportId', 'category', 'status', 'createdAt'])
+        && request.resource.data.reportId == reportId
+        && request.resource.data.status == 'SUBMITTED'
+        && request.resource.data.createdAt == request.time
+        && existsAfter(reportPath(reportId))
+        && getAfter(reportPath(reportId)).data.type == 'EMERGENCY'
+        && getAfter(reportPath(reportId)).data.createdBy == request.auth.uid
+        && getAfter(reportPath(reportId)).data.status == 'SUBMITTED'
+        && getAfter(reportPath(reportId)).data.villageId == currentVillageId()
+        && getAfter(reportPath(reportId)).data.category == request.resource.data.category
+        && getAfter(reportPath(reportId)).data.createdAt == request.time;
+      allow update: if isActiveUser()
+        && (
+          isGlobalAdmin()
+          || isStaffFor(get(reportPath(reportId)).data.villageId)
+        )
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && get(reportPath(reportId)).data.type == 'EMERGENCY'
+        && get(reportPath(reportId)).data.status == resource.data.status
+        && getAfter(reportPath(reportId)).data.status == request.resource.data.status
+        && getAfter(reportPath(reportId)).data.updatedBy == request.auth.uid
+        && isValidStatusTransition(resource.data.status, request.resource.data.status);
+      allow delete: if isActiveUser()
+        && (
+          isGlobalAdmin()
+          || isStaffFor(get(reportPath(reportId)).data.villageId)
+        )
+        && get(reportPath(reportId)).data.type == 'EMERGENCY'
+        && get(reportPath(reportId)).data.status == resource.data.status
+        && getAfter(reportPath(reportId)).data.status in ['RESOLVED', 'REJECTED']
+        && getAfter(reportPath(reportId)).data.updatedBy == request.auth.uid;
+    }
+
+    match /announcements/{announcementId} {
+      allow read: if isSignedIn() && resource.data.villageId == currentVillageId();
+      allow create: if isStaffFor(request.resource.data.villageId);
+      allow update: if isStaffFor(resource.data.villageId)
+        && request.resource.data.villageId == resource.data.villageId;
+      allow delete: if isStaffFor(resource.data.villageId);
+    }
+
+    match /news/{newsId} {
+      allow read: if true;
+      allow create, update, delete: if false;
+      allow delete: if isGlobalAdmin();
+    }
+
+    match /contacts/{contactId} {
+      allow read: if isSignedIn() && resource.data.villageId == currentVillageId();
+      allow create: if isStaffFor(request.resource.data.villageId);
+      allow update: if isStaffFor(resource.data.villageId)
+        && request.resource.data.villageId == resource.data.villageId;
+      allow delete: if isStaffFor(resource.data.villageId);
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if request.resource.data.keys().hasOnly([
+          'userId', 'reportId', 'villageId', 'title', 'detail', 'read', 'createdAt'
+        ])
+        && request.resource.data.reportId is string
+        && request.resource.data.userId is string
+        && (
+          isGlobalAdmin()
+          || isStaffFor(get(reportPath(request.resource.data.reportId)).data.villageId)
+        )
+        && request.resource.data.read == false
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.villageId == get(reportPath(request.resource.data.reportId)).data.villageId
+        && request.resource.data.title in [
+          'Report status updated', 'Report assigned to you', 'A responder was assigned'
+        ]
+        && request.resource.data.detail is string
+        && request.resource.data.detail.size() <= 1000
+        && (
+          request.resource.data.userId == get(reportPath(request.resource.data.reportId)).data.createdBy
+          || request.resource.data.userId == request.auth.uid
+        );
+      allow update: if isSignedIn()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+        && request.resource.data.read is bool;
+      allow delete: if false;
+    }
+
+    match /stats/{statId} {
+      allow read: if isStaffFor(resource.data.villageId);
+      allow write: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if isGlobalAdmin()
+        || (isStaffFor(resource.data.villageId) && profile(request.auth.uid).role == 'ADMIN');
+      allow write: if false;
+    }
+  }
+}

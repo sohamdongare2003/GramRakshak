@@ -1,0 +1,9 @@
+{
+  "projects": {
+    "default": "gramrakshak-demo",
+    "yes": "gramrakshak-b2479",
+    "staging": "gramrakshak-b2479"
+  },
+  "targets": {},
+  "etags": {}
+}

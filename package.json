@@ -1,0 +1,28 @@
+{
+  "name": "gramrakshak",
+  "version": "1.0.0",
+  "description": "GramRakshak civic safety and complaint platform",
+  "scripts": {
+    "web:dev": "npm --prefix web run dev",
+    "web:build": "npm --prefix web run build",
+    "functions:build": "npm --prefix functions run build",
+    "emulators": "npm --prefix functions run build && npx firebase emulators:start --project demo-project",
+    "seed:demo": "node functions/seed-demo-data.js",
+    "test:rules": "npm --prefix functions run test"
+  },
+  "keywords": [
+    "firebase",
+    "react",
+    "civic-tech",
+    "emergency-alerts"
+  ],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "devDependencies": {
+    "firebase-tools": "^14.23.0"
+  },
+  "dependencies": {
+    "firebase": "^9.14.0"
+  }
+}

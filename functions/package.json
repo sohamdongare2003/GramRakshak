@@ -1,0 +1,27 @@
+{
+  "name": "gramrakshak-functions",
+  "private": true,
+  "type": "module",
+  "main": "lib/src/index.js",
+  "scripts": {
+    "build": "tsc --project tsconfig.json",
+    "serve": "firebase emulators:start --only functions",
+    "deploy": "firebase deploy --only functions",
+    "test": "node --experimental-strip-types --test tests/rules.test.ts tests/news.test.ts"
+  },
+  "engines": {
+    "node": "20"
+  },
+  "dependencies": {
+    "firebase-admin": "^12.7.0",
+    "firebase-functions": "^6.3.2",
+    "fast-xml-parser": "^5.3.6",
+    "geofire-common": "^6.0.0"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^4.0.1",
+    "@types/node": "^24.19.2",
+    "firebase-tools": "^14.27.0",
+    "typescript": "^5.9.3"
+  }
+}

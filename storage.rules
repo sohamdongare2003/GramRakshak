@@ -1,0 +1,46 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function userProfile() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveMember(villageId) {
+      return request.auth != null
+        && firestore.exists(/databases/(default)/documents/users/$(request.auth.uid))
+        && userProfile().isBlocked == false
+        && userProfile().villageId == villageId;
+    }
+
+    function isVillageStaff(villageId) {
+      return isActiveMember(villageId)
+        && userProfile().role in ['OFFICIAL', 'ADMIN'];
+    }
+
+    function reportPath(villageId, reportId) {
+      return /databases/(default)/documents/reports/$(reportId);
+    }
+
+    match /reports/{villageId}/{reportId}/{fileName} {
+      allow read: if isActiveMember(villageId) && (
+        request.auth.uid == resource.metadata.creatorUid ||
+        isVillageStaff(villageId)
+      );
+
+      allow create: if isActiveMember(villageId)
+        && userProfile().role == 'CITIZEN'
+        && firestore.exists(reportPath(villageId, reportId))
+        && firestore.get(reportPath(villageId, reportId)).data.villageId == villageId
+        && firestore.get(reportPath(villageId, reportId)).data.createdBy == request.auth.uid
+        && (
+          (request.resource.contentType.matches('image/jpeg') && request.resource.size < 5 * 1024 * 1024)
+          || (request.resource.contentType.matches('image/png') && request.resource.size < 5 * 1024 * 1024)
+          || (request.resource.contentType.matches('image/webp') && request.resource.size < 5 * 1024 * 1024)
+          || (request.resource.contentType.matches('video/mp4') && request.resource.size < 20 * 1024 * 1024)
+        )
+        && request.resource.metadata.creatorUid == request.auth.uid;
+
+      allow update, delete: if false;
+    }
+  }
+}
