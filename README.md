@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # GramRakshak
 
 GramRakshak is a React/Vite civic safety app backed by Firebase Authentication, Firestore, Storage, and Cloud Functions.
@@ -78,3 +79,6 @@ The first news items appear after the scheduled function runs, which can take up
 Before any real deployment, test rules and role setup in a separate Firebase project. Review privacy, retention, incident response, and operational monitoring. The SOS flow creates an in-app critical report; it does not dispatch emergency services.
 
 FCM push delivery, offline synchronization, automated SLA escalation, and production end-to-end testing remain outstanding.
+=======
+# GramRakshak
+>>>>>>> 15d5a78f925765d6aa4523b4439d29ecf4e3b4c4
